@@ -1,0 +1,62 @@
+{
+  "senders": [
+    {
+      "email": "presse.pr@mail.totalenergies.com",
+      "name": "TotalEnergies Media Relations",
+      "instructions": "Extract key press releases, company announcements, and energy sector data. Highlight any Africa or Namibia mentions. Include financial figures, production numbers, and strategic decisions."
+    },
+    {
+      "email": "themerchantsnews@substack.com",
+      "name": "The Merchant's News",
+      "instructions": "Summarise the main business and trade stories. Pull out key statistics, market data, and actionable insights. Note any Africa-relevant content."
+    },
+    {
+      "email": "ir@mail.totalenergies.com",
+      "name": "TotalEnergies Investor Relations",
+      "instructions": "Extract financial results, investment figures, dividend info, stock performance data, and strategic outlook. Include all numbers and percentages."
+    },
+    {
+      "email": "newsletter@techcabal.com",
+      "name": "TC Mzansi (TechCabal)",
+      "instructions": "Summarise the top African tech stories. Pull out funding rounds, company names, deal sizes, and key trends. Focus on startups, fintech, and AI developments across Africa."
+    },
+    {
+      "email": "info@convergenceai.io",
+      "name": "ConvergenceAI",
+      "instructions": "Extract AI industry updates, product launches, research breakthroughs, and company news. Include any technical details, benchmarks, and links to papers or demos."
+    },
+    {
+      "email": "nate@aiautomationsociety.ai",
+      "name": "Nate Herk (AI Automation Society)",
+      "instructions": "Pull out AI automation tips, tool recommendations, workflow ideas, and business use cases. Focus on practical, actionable content."
+    },
+    {
+      "email": "techsafari@mail.beehiiv.com",
+      "name": "Tech Safari",
+      "instructions": "Summarise African tech ecosystem news. Extract startup stories, funding data, policy changes, and market insights relevant to the continent."
+    },
+    {
+      "email": "tim@techwithtim.net",
+      "name": "Tech With Tim",
+      "instructions": "Extract programming tutorials, tool recommendations, project ideas, and learning resources. Note any Python, AI/ML, or web development content."
+    },
+    {
+      "email": "info@globalsolarcouncil.org",
+      "name": "Sonia Dunlop (Global Solar Council)",
+      "instructions": "Extract solar energy industry updates, policy developments, project announcements, and market data. Highlight Africa and developing-market content. Include capacity figures and investment numbers."
+    },
+    {
+      "email": "jason@asmartbear.com",
+      "name": "Jason Cohen (A Smart Bear)",
+      "instructions": "Summarise the core business/startup insight. Extract key arguments, frameworks, and advice. This is usually one deep essay — capture the thesis and supporting points."
+    },
+    {
+      "email": "please-reply@langflow.org",
+      "name": "Langflow Team",
+      "instructions": "Extract product updates, new features, integration announcements, and tutorial content. Note version numbers and links to documentation."
+    }
+  ],
+  "default_instructions": "Extract the main headlines, key statistics and numbers, important links, and provide a concise summary. Format cleanly for Telegram messaging.",
+  "drafts_count": 3,
+  "check_hours_back": 24
+}

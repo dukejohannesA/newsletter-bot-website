@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Senders{% endblock %}
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
+    <h1>Newsletter senders ({{ senders|length }})</h1>
+    <a href="/senders/add" class="btn btn-primary">+ Add sender</a>
+</div>
+
+{% for sender in senders %}
+<div class="card">
+    <div class="sender-row" style="border: none; padding: 0;">
+        <div class="sender-info">
+            <div class="sender-name">{{ sender.name }}</div>
+            <div class="sender-email">{{ sender.email }}</div>
+        </div>
+        <div class="actions">
+            <a href="/senders/edit/{{ loop.index0 }}" class="btn btn-secondary btn-sm">Edit</a>
+            <form method="POST" action="/senders/delete/{{ loop.index0 }}" style="display:inline;"
+                  onsubmit="return confirm('Remove {{ sender.name }}?')">
+                <button type="submit" class="btn btn-danger btn-sm">Remove</button>
+            </form>
+        </div>
+    </div>
+    {% if sender.instructions %}
+    <p style="margin-top: 0.75rem; font-size: 0.85rem; color: #64748b;">
+        <strong style="color: #94a3b8;">LLM instructions:</strong> {{ sender.instructions[:150] }}{% if sender.instructions|length > 150 %}...{% endif %}
+    </p>
+    {% endif %}
+</div>
+{% endfor %}
+
+{% if not senders %}
+<div class="card" style="text-align: center; padding: 3rem;">
+    <p style="color: #64748b;">No senders configured yet.</p>
+    <a href="/senders/add" class="btn btn-primary" style="margin-top: 1rem;">Add your first sender</a>
+</div>
+{% endif %}
+{% endblock %}

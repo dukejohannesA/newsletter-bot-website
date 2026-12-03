@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if sender else 'Add' }} Sender{% endblock %}
+{% block content %}
+<h1>{{ 'Edit' if sender else 'Add new' }} sender</h1>
+
+<div class="card">
+    <form method="POST">
+        <div class="form-group">
+            <label for="name">Name</label>
+            <input type="text" name="name" id="name" placeholder="e.g. TechCrunch Newsletter"
+                   value="{{ sender.name if sender else '' }}" required>
+        </div>
+        <div class="form-group">
+            <label for="email">Email address</label>
+            <input type="email" name="email" id="email" placeholder="e.g. newsletter@techcrunch.com"
+                   value="{{ sender.email if sender else '' }}" required>
+        </div>
+        <div class="form-group">
+            <label for="instructions">LLM instructions (tell Llama what to extract from this newsletter)</label>
+            <textarea name="instructions" id="instructions" rows="6"
+                      placeholder="e.g. Summarise the top tech stories. Pull out funding rounds, company names, and key statistics. Focus on AI and startup news.">{{ sender.instructions if sender else '' }}</textarea>
+        </div>
+        <div style="display: flex; gap: 1rem;">
+            <button type="submit" class="btn btn-primary">{{ 'Save changes' if sender else 'Add sender' }}</button>
+            <a href="/senders" class="btn btn-secondary">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

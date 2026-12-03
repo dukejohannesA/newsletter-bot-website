@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+
+<div class="stat-grid">
+    <div class="stat-card">
+        <div class="stat-value">{{ senders_count }}</div>
+        <div class="stat-label">Newsletter senders</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ hours_back }}h</div>
+        <div class="stat-label">Lookback window</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">
+            {% if last_run_status.running %}
+                <span class="status-badge badge-yellow">Running</span>
+            {% elif last_run_status.result == 'success' %}
+                <span class="status-badge badge-green">OK</span>
+            {% elif last_run_status.result %}
+                <span class="status-badge badge-red">Error</span>
+            {% else %}
+                <span class="status-badge badge-blue">Never</span>
+            {% endif %}
+        </div>
+        <div class="stat-label">Last run status</div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <h2>Run digest now</h2>
+    </div>
+    <p style="color: #94a3b8; margin-bottom: 1rem;">
+        Process newsletters and send drafts to your Telegram. Use a larger lookback to process older emails.
+    </p>
+    <form method="POST" action="/run" style="display: flex; gap: 1rem; align-items: end; flex-wrap: wrap;">
+        <div class="form-group" style="margin-bottom: 0; flex: 1; min-width: 200px;">
+            <label for="hours">Lookback (hours)</label>
+            <input type="number" name="hours" id="hours" value="{{ hours_back }}" min="1" max="8760">
+        </div>
+        <button type="submit" class="btn btn-primary" {% if last_run_status.running %}disabled{% endif %}>
+            {% if last_run_status.running %}Running...{% else %}Run now{% endif %}
+        </button>
+    </form>
+    <p style="color: #64748b; font-size: 0.8rem; margin-top: 0.75rem;">
+        Tip: set hours to 720 for the last 30 days, or 8760 for the last year of emails.
+    </p>
+</div>
+
+{% if last_run_status.time %}
+<div class="card">
+    <h2>Last run</h2>
+    <p><strong>Time:</strong> {{ last_run_status.time }}</p>
+    <p><strong>Result:</strong> {{ last_run_status.result or 'pending' }}</p>
+    {% if last_run_status.details %}
+    <p style="margin-top: 0.5rem; color: #64748b; font-size: 0.85rem;">{{ last_run_status.details }}</p>
+    {% endif %}
+</div>
+{% endif %}
+{% endblock %}
