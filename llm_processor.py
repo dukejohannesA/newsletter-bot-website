@@ -33,16 +33,22 @@ def process_newsletter(sender_name, emails, custom_instructions="", model=None):
     for email in emails:
         subject = email.get("subject", "No subject")
         body = email.get("body", "")[:8000]  # Cap per email
-        links = email.get("links", [])[:10]
+        raw_links = email.get("links", [])[:10]
 
         combined_content += f"\n--- Email: {subject} ---\n{body}\n"
-        all_links.extend(links)
+
+        # Links can be plain URL strings or dicts with url/text keys — normalise
+        for link in raw_links:
+            if isinstance(link, str):
+                all_links.append({"url": link, "text": "Link"})
+            elif isinstance(link, dict):
+                all_links.append(link)
 
     # Deduplicate links
     seen = set()
     unique_links = []
     for link in all_links:
-        url = link.get("url", "")
+        url = link.get("url", "") if isinstance(link, dict) else str(link)
         if url and url not in seen:
             seen.add(url)
             unique_links.append(link)

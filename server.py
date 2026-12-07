@@ -19,9 +19,11 @@ app = Flask(__name__)
 # Track background digest runs — keys match what dashboard.html template expects
 digest_status = {
     "running": False,
+    "stop_requested": False,
     "time": None,       # last run timestamp string
-    "result": None,     # "success" or "error"
-    "details": None     # extra info (error message, newsletters processed, etc.)
+    "result": None,     # "success", "error", or "stopped"
+    "details": None,    # extra info (error message, newsletters processed, etc.)
+    "run_log": [],      # per-email log from the last run
 }
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.json")
@@ -55,6 +57,7 @@ def cron_trigger():
 
     # Start digest in background
     digest_status["running"] = True
+    digest_status["stop_requested"] = False
     thread = threading.Thread(target=run_digest_background, daemon=True)
     thread.start()
 
@@ -80,6 +83,8 @@ def run_from_dashboard():
                 pass
 
         digest_status["running"] = True
+        digest_status["stop_requested"] = False
+        digest_status["run_log"] = []
         thread = threading.Thread(target=run_digest_background, daemon=True)
         thread.start()
 
@@ -96,6 +101,8 @@ def api_run():
         return jsonify({"status": "already_running"}), 200
 
     digest_status["running"] = True
+    digest_status["stop_requested"] = False
+    digest_status["run_log"] = []
     thread = threading.Thread(target=run_digest_background, daemon=True)
     thread.start()
 
@@ -115,16 +122,28 @@ def api_status():
 
 
 def run_digest_background():
-    """Run the digest in a background thread."""
+    """Run the digest in a background thread, passing the stop flag."""
     try:
         print(f"\n[Server] Background digest started at {datetime.now()}", flush=True)
 
         from main import run_digest
-        result = run_digest()
+        # Pass digest_status itself as the stop flag — run_digest checks stop_requested
+        result = run_digest(stop_flag=digest_status)
 
         digest_status["time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        digest_status["result"] = "success"
-        digest_status["details"] = str(result) if result else "Digest completed"
+        digest_status["run_log"] = result.get("run_log", [])
+
+        if result.get("stopped"):
+            digest_status["result"] = "stopped"
+            digest_status["details"] = f"Stopped by user. {result.get('newsletters', 0)} newsletters processed before stop."
+        elif result.get("success"):
+            digest_status["result"] = "success"
+            n = result.get("newsletters", 0)
+            e = result.get("errors", 0)
+            digest_status["details"] = f"{n} newsletter(s) processed, {e} error(s)"
+        else:
+            digest_status["result"] = "error"
+            digest_status["details"] = result.get("error", "Unknown error")
 
         print(f"[Server] Background digest completed: {result}", flush=True)
 
@@ -145,6 +164,7 @@ def run_digest_background():
 
     finally:
         digest_status["running"] = False
+        digest_status["stop_requested"] = False
 
 
 # ============================================================
@@ -160,6 +180,7 @@ def dashboard():
         senders_count=len(senders),
         hours_back=config.get("check_hours_back", 24),
         last_run_status=digest_status,
+        run_log=digest_status.get("run_log", []),
         config=config
     )
 
@@ -222,20 +243,41 @@ def delete_sender(index):
 
     return redirect(url_for("senders_list"))
 
-@app.route("/settings", methods=["GET", "POST"])
+@app.route("/stop", methods=["POST"])
+def stop_digest():
+    """Stop a running digest (sets the flag so the next step exits)."""
+    digest_status["stop_requested"] = True
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/settings")
 def settings():
     config = load_config()
+    # Build env status for the template
+    env_vars = ["GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "GROQ_API_KEY",
+                "GROQ_MODEL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"]
+    env_status = {var: bool(os.getenv(var)) for var in env_vars}
+    return render_template("settings.html", config=config, env_status=env_status)
 
-    if request.method == "POST":
-        try:
-            config["check_hours_back"] = int(request.form.get("check_hours_back", 24))
-            config["drafts_count"] = int(request.form.get("drafts_count", 2))
-        except ValueError:
-            pass
-        save_config(config)
-        return redirect(url_for("settings"))
 
-    return render_template("settings.html", config=config)
+@app.route("/settings/defaults", methods=["POST"])
+def settings_defaults():
+    config = load_config()
+    config["default_instructions"] = request.form.get("default_instructions", "").strip()
+    save_config(config)
+    return redirect(url_for("settings"))
+
+
+@app.route("/settings/digest", methods=["POST"])
+def settings_digest():
+    config = load_config()
+    try:
+        config["check_hours_back"] = int(request.form.get("check_hours_back", 24))
+        config["drafts_count"] = int(request.form.get("drafts_count", 2))
+    except ValueError:
+        pass
+    save_config(config)
+    return redirect(url_for("settings"))
 
 
 # ============================================================

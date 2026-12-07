@@ -94,34 +94,45 @@ def group_newsletters(config, fetched_newsletters):
     return result
 
 
-def run_digest(hours_back=24):
+def run_digest(hours_back=24, stop_flag=None):
     """
     Main digest flow:
     1. Validate environment
     2. Load config
-    3. Fetch emails from Gmail
+    3. Fetch emails from Gmail (with dedup)
     4. Group newsletters by topic
-    5. Process each group with Groq LLM
+    5. Process each group with Groq LLM (checking stop flag between each)
     6. Send formatted digest to Telegram
+
+    stop_flag: a dict with a "stop_requested" key — checked between steps.
+    Returns a detailed result dict including run_log for the dashboard.
     """
     print(f"\n{'='*50}", flush=True)
     print(f"[Digest] Starting at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
     print(f"{'='*50}", flush=True)
 
+    run_log = []  # Collects per-email status for dashboard display
+
+    def _stopped():
+        return stop_flag and stop_flag.get("stop_requested", False)
+
     # Step 1: Validate
     if not validate_env():
-        return {"success": False, "error": "Missing environment variables"}
+        return {"success": False, "error": "Missing environment variables", "run_log": run_log}
 
     # Step 2: Load config
     config = load_config()
     if not config:
-        return {"success": False, "error": "Failed to load config.json"}
+        return {"success": False, "error": "Failed to load config.json", "run_log": run_log}
 
     hours = config.get("check_hours_back", hours_back)
     model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     print(f"[Digest] Looking back {hours} hours, using model: {model}", flush=True)
 
-    # Step 3: Fetch emails
+    if _stopped():
+        return {"success": False, "error": "Stopped before fetching emails", "run_log": run_log}
+
+    # Step 3: Fetch emails (now returns a tuple with run_log)
     from gmail_reader import fetch_all_newsletters
 
     gmail_address = os.getenv("GMAIL_ADDRESS")
@@ -129,16 +140,33 @@ def run_digest(hours_back=24):
     senders = config.get("senders", [])
 
     print(f"[Digest] Fetching newsletters from Gmail ({len(senders)} senders)...", flush=True)
-    fetched = fetch_all_newsletters(gmail_address, gmail_app_password, senders, hours_back=hours)
+    fetched, fetch_log = fetch_all_newsletters(gmail_address, gmail_app_password, senders, hours_back=hours)
+    run_log.extend(fetch_log)
 
     if not fetched:
-        print("[Digest] No newsletters found", flush=True)
+        print("[Digest] No new newsletters found", flush=True)
         from telegram_sender import send_telegram_message
-        send_telegram_message("📬 No newsletters found in the last 24 hours.", parse_mode=None)
-        return {"success": True, "newsletters": 0}
+
+        # Build a summary of what was skipped
+        skipped = [e for e in run_log if e["status"] in ("skipped", "all_skipped")]
+        no_msg = [e for e in run_log if e["status"] == "no_messages"]
+
+        summary_parts = ["📬 No new newsletters to process."]
+        if skipped:
+            skip_count = sum(1 for e in run_log if e["status"] == "skipped")
+            summary_parts.append(f"📌 {skip_count} email(s) skipped (already processed).")
+        if no_msg:
+            names = [e["sender"] for e in no_msg]
+            summary_parts.append(f"📭 No messages from: {', '.join(names)}")
+
+        send_telegram_message("\n".join(summary_parts), parse_mode=None)
+        return {"success": True, "newsletters": 0, "run_log": run_log}
 
     total_emails = sum(len(d.get("emails", [])) for d in fetched.values())
-    print(f"[Digest] Found {total_emails} emails from {len(fetched)} senders", flush=True)
+    print(f"[Digest] Found {total_emails} new emails from {len(fetched)} senders", flush=True)
+
+    if _stopped():
+        return {"success": False, "error": "Stopped before LLM processing", "run_log": run_log}
 
     # Step 4: Group newsletters
     newsletter_groups = group_newsletters(config, fetched)
@@ -151,6 +179,18 @@ def run_digest(hours_back=24):
     errors = []
 
     for group in newsletter_groups:
+        # Check stop flag before each LLM call
+        if _stopped():
+            remaining = [g["group_name"] for g in newsletter_groups if g not in newsletter_groups[:newsletter_groups.index(group)]]
+            print(f"[Digest] STOPPED by user. Remaining unprocessed: {remaining}", flush=True)
+            run_log.append({
+                "sender": group["group_name"],
+                "subject": None,
+                "status": "stopped",
+                "reason": "Run stopped by user before LLM processing"
+            })
+            break
+
         name = group["group_name"]
         emails = group["emails"]
         instructions = group.get("instructions", "")
@@ -165,6 +205,11 @@ def run_digest(hours_back=24):
                 model=model
             )
             results.append(result)
+            # Update run_log entries for this sender to "processed"
+            for entry in run_log:
+                if entry.get("sender") == name and entry.get("status") == "processing":
+                    entry["status"] = "processed"
+                    entry["reason"] = "LLM extraction and drafts generated"
             print(f"[Digest] Done: {name}", flush=True)
 
             # Small delay between LLM calls to respect rate limits
@@ -173,12 +218,17 @@ def run_digest(hours_back=24):
         except Exception as e:
             error_msg = f"{name}: {type(e).__name__} - {str(e)[:200]}"
             errors.append(error_msg)
+            # Update run_log entries for this sender to "llm_error"
+            for entry in run_log:
+                if entry.get("sender") == name and entry.get("status") == "processing":
+                    entry["status"] = "llm_error"
+                    entry["reason"] = f"LLM error: {type(e).__name__}: {str(e)[:100]}"
             print(f"[Digest] ERROR processing {name}: {error_msg}", flush=True)
 
     # Step 6: Send to Telegram
     from telegram_sender import send_newsletter_digest, send_error_report
 
-    if results:
+    if results and not _stopped():
         print(f"\n[Digest] Sending digest to Telegram ({len(results)} newsletters)...", flush=True)
         send_newsletter_digest(results)
 
@@ -186,15 +236,20 @@ def run_digest(hours_back=24):
         print(f"[Digest] Sending error report ({len(errors)} errors)...", flush=True)
         send_error_report(errors)
 
+    was_stopped = _stopped()
+    status_label = "stopped" if was_stopped else "complete"
+
     print(f"\n{'='*50}", flush=True)
-    print(f"[Digest] Complete: {len(results)} processed, {len(errors)} errors", flush=True)
+    print(f"[Digest] {status_label.title()}: {len(results)} processed, {len(errors)} errors", flush=True)
     print(f"{'='*50}\n", flush=True)
 
     return {
-        "success": True,
+        "success": not was_stopped,
+        "stopped": was_stopped,
         "newsletters": len(results),
         "errors": len(errors),
-        "error_details": errors
+        "error_details": errors,
+        "run_log": run_log
     }
 
 

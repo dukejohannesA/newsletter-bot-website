@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+
+<div class="stat-grid">
+    <div class="stat-card">
+        <div class="stat-value">{{ senders_count }}</div>
+        <div class="stat-label">Newsletter senders</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">{{ hours_back }}h</div>
+        <div class="stat-label">Lookback window</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-value">
+            {% if last_run_status.running %}
+                <span class="status-badge badge-yellow">Running</span>
+            {% elif last_run_status.result == 'success' %}
+                <span class="status-badge badge-green">OK</span>
+            {% elif last_run_status.result == 'stopped' %}
+                <span class="status-badge badge-yellow">Stopped</span>
+            {% elif last_run_status.result %}
+                <span class="status-badge badge-red">Error</span>
+            {% else %}
+                <span class="status-badge badge-blue">Never</span>
+            {% endif %}
+        </div>
+        <div class="stat-label">Last run status</div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <h2>Run digest now</h2>
+    </div>
+    <p style="color: #94a3b8; margin-bottom: 1rem;">
+        Process newsletters and send drafts to your Telegram. Use a larger lookback to process older emails.
+    </p>
+    <form method="POST" action="/run" style="display: flex; gap: 1rem; align-items: end; flex-wrap: wrap;">
+        <div class="form-group" style="margin-bottom: 0; flex: 1; min-width: 200px;">
+            <label for="hours">Lookback (hours)</label>
+            <input type="number" name="hours" id="hours" value="{{ hours_back }}" min="1" max="8760">
+        </div>
+        <button type="submit" class="btn btn-primary" {% if last_run_status.running %}disabled{% endif %}>
+            {% if last_run_status.running %}Running...{% else %}Run now{% endif %}
+        </button>
+    </form>
+    {% if last_run_status.running %}
+    <form method="POST" action="/stop" style="margin-top: 0.75rem;">
+        <button type="submit" class="btn btn-danger btn-sm">Stop current run</button>
+    </form>
+    {% endif %}
+    <p style="color: #64748b; font-size: 0.8rem; margin-top: 0.75rem;">
+        Tip: set hours to 720 for the last 30 days, or 8760 for the last year of emails.
+    </p>
+</div>
+
+{% if last_run_status.time %}
+<div class="card">
+    <h2>Last run</h2>
+    <p><strong>Time:</strong> {{ last_run_status.time }}</p>
+    <p><strong>Result:</strong>
+        {% if last_run_status.result == 'success' %}
+            <span class="status-badge badge-green">Success</span>
+        {% elif last_run_status.result == 'stopped' %}
+            <span class="status-badge badge-yellow">Stopped</span>
+        {% elif last_run_status.result == 'error' %}
+            <span class="status-badge badge-red">Error</span>
+        {% else %}
+            {{ last_run_status.result or 'pending' }}
+        {% endif %}
+    </p>
+    {% if last_run_status.details %}
+    <p style="margin-top: 0.5rem; color: #94a3b8; font-size: 0.85rem;">{{ last_run_status.details }}</p>
+    {% endif %}
+</div>
+{% endif %}
+
+{# ============================================================ #}
+{# RUN LOG — shows what happened with each email in the last run #}
+{# ============================================================ #}
+{% if run_log %}
+<div class="card">
+    <h2>Last run details</h2>
+    <p style="color: #94a3b8; margin-bottom: 1rem; font-size: 0.85rem;">
+        What happened with each email in the last run.
+    </p>
+
+    {# Summary counts #}
+    {% set processed_count = run_log | selectattr('status', 'equalto', 'processed') | list | length %}
+    {% set skipped_count = run_log | selectattr('status', 'equalto', 'skipped') | list | length %}
+    {% set error_count = run_log | selectattr('status', 'equalto', 'llm_error') | list | length %}
+    {% set no_msg_count = run_log | selectattr('status', 'equalto', 'no_messages') | list | length %}
+    {% set stopped_count = run_log | selectattr('status', 'equalto', 'stopped') | list | length %}
+
+    <div style="display: flex; gap: 1.5rem; flex-wrap: wrap; margin-bottom: 1.25rem;">
+        {% if processed_count > 0 %}
+        <span style="color: #4ade80;">✅ {{ processed_count }} processed</span>
+        {% endif %}
+        {% if skipped_count > 0 %}
+        <span style="color: #facc15;">⏭ {{ skipped_count }} skipped</span>
+        {% endif %}
+        {% if error_count > 0 %}
+        <span style="color: #f87171;">❌ {{ error_count }} error(s)</span>
+        {% endif %}
+        {% if no_msg_count > 0 %}
+        <span style="color: #94a3b8;">📭 {{ no_msg_count }} no messages</span>
+        {% endif %}
+        {% if stopped_count > 0 %}
+        <span style="color: #facc15;">🛑 {{ stopped_count }} stopped</span>
+        {% endif %}
+    </div>
+
+    {# Detailed table #}
+    <div style="overflow-x: auto;">
+    <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;">
+        <thead>
+            <tr style="border-bottom: 1px solid #334155; text-align: left;">
+                <th style="padding: 0.5rem 0.75rem; color: #94a3b8;">Sender</th>
+                <th style="padding: 0.5rem 0.75rem; color: #94a3b8;">Subject</th>
+                <th style="padding: 0.5rem 0.75rem; color: #94a3b8;">Status</th>
+                <th style="padding: 0.5rem 0.75rem; color: #94a3b8;">Reason</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for entry in run_log %}
+            <tr style="border-bottom: 1px solid #1e293b;">
+                <td style="padding: 0.5rem 0.75rem; white-space: nowrap;">{{ entry.sender }}</td>
+                <td style="padding: 0.5rem 0.75rem; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    {{ entry.subject or '—' }}
+                </td>
+                <td style="padding: 0.5rem 0.75rem; white-space: nowrap;">
+                    {% if entry.status == 'processed' %}
+                        <span style="color: #4ade80;">✅ Processed</span>
+                    {% elif entry.status == 'skipped' %}
+                        <span style="color: #facc15;">⏭ Skipped</span>
+                    {% elif entry.status == 'processing' %}
+                        <span style="color: #38bdf8;">⏳ Processing</span>
+                    {% elif entry.status == 'llm_error' or entry.status == 'error' %}
+                        <span style="color: #f87171;">❌ Error</span>
+                    {% elif entry.status == 'no_messages' %}
+                        <span style="color: #94a3b8;">📭 No messages</span>
+                    {% elif entry.status == 'stopped' %}
+                        <span style="color: #facc15;">🛑 Stopped</span>
+                    {% elif entry.status == 'all_skipped' %}
+                        <span style="color: #facc15;">⏭ All skipped</span>
+                    {% else %}
+                        <span style="color: #94a3b8;">{{ entry.status }}</span>
+                    {% endif %}
+                </td>
+                <td style="padding: 0.5rem 0.75rem; color: #64748b; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    {{ entry.reason or '' }}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+{% endif %}
+
+{% endblock %}
