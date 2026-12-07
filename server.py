@@ -129,6 +129,7 @@ def dashboard():
     return render_template("dashboard.html",
         senders=config.get("senders", []),
         status=digest_status,
+        last_run_status=digest_status,
         config=config
     )
 
