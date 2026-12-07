@@ -183,24 +183,84 @@ def fetch_all_newsletters(
 ) -> dict[str, list[dict]]:
     """Fetch newsletter emails from all configured senders.
 
-    Returns a dict mapping sender name to list of emails.
+    Returns a tuple: (results_dict, run_log)
+      results_dict: {sender_name: {"emails": [...], "instructions": ""}}
+      run_log: list of dicts describing each email found — processed, skipped, or errored
     """
+    from dedup import load_processed, is_processed, mark_processed, save_processed
+
     mail = connect_gmail(address, app_password)
     results = {}
+    run_log = []
+    processed = load_processed()
 
     for sender_config in senders:
         sender_email = sender_config["email"]
         sender_name = sender_config["name"]
 
         try:
-            emails = fetch_emails_from_sender(mail, sender_email, hours_back)
-            if emails:
+            all_emails = fetch_emails_from_sender(mail, sender_email, hours_back)
+
+            if not all_emails:
+                run_log.append({
+                    "sender": sender_name,
+                    "subject": None,
+                    "status": "no_messages",
+                    "reason": f"No emails from {sender_email} in the last {hours_back}h"
+                })
+                continue
+
+            new_emails = []
+            for em in all_emails:
+                subj = em.get("subject", "")
+                date = em.get("date", "")
+
+                if is_processed(sender_email, subj, date, processed):
+                    run_log.append({
+                        "sender": sender_name,
+                        "subject": subj,
+                        "date": date,
+                        "status": "skipped",
+                        "reason": "Already processed in a previous run"
+                    })
+                else:
+                    new_emails.append(em)
+                    run_log.append({
+                        "sender": sender_name,
+                        "subject": subj,
+                        "date": date,
+                        "status": "processing",
+                        "reason": "New email, sending to LLM"
+                    })
+                    # Mark it now so if the run crashes partway, we don't re-process
+                    mark_processed(sender_email, subj, date, processed, sender_name)
+
+            if new_emails:
                 results[sender_name] = {
-                    "emails": emails,
+                    "emails": new_emails,
                     "instructions": sender_config.get("instructions", ""),
                 }
+            elif all_emails:
+                # Had emails but all were already processed
+                run_log.append({
+                    "sender": sender_name,
+                    "subject": None,
+                    "status": "all_skipped",
+                    "reason": f"All {len(all_emails)} email(s) already processed"
+                })
+
         except Exception as e:
-            print(f"  Error fetching from {sender_name}: {e}")
+            run_log.append({
+                "sender": sender_name,
+                "subject": None,
+                "status": "error",
+                "reason": f"Fetch error: {type(e).__name__}: {str(e)[:150]}"
+            })
+            print(f"  Error fetching from {sender_name}: {e}", flush=True)
 
     mail.logout()
-    return results
+
+    # Save updated dedup state
+    save_processed(processed)
+
+    return results, run_log
