@@ -16,11 +16,12 @@ load_dotenv()
 
 app = Flask(__name__)
 
-# Track background digest runs
+# Track background digest runs — keys match what dashboard.html template expects
 digest_status = {
     "running": False,
-    "last_run": None,
-    "last_result": None
+    "time": None,       # last run timestamp string
+    "result": None,     # "success" or "error"
+    "details": None     # extra info (error message, newsletters processed, etc.)
 }
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.json")
@@ -61,6 +62,30 @@ def cron_trigger():
     return "OK", 200
 
 
+@app.route("/run", methods=["POST"])
+def run_from_dashboard():
+    """
+    Dashboard form submits here (POST /run).
+    Reads the 'hours' field, starts digest in background, redirects back to dashboard.
+    """
+    if not digest_status["running"]:
+        # Read hours from form (dashboard sends it)
+        hours = request.form.get("hours", None)
+        if hours:
+            try:
+                config = load_config()
+                config["check_hours_back"] = int(hours)
+                save_config(config)
+            except ValueError:
+                pass
+
+        digest_status["running"] = True
+        thread = threading.Thread(target=run_digest_background, daemon=True)
+        thread.start()
+
+    return redirect(url_for("dashboard"))
+
+
 @app.route("/api/run", methods=["POST", "GET"])
 def api_run():
     """
@@ -83,8 +108,9 @@ def api_status():
     return jsonify({
         "status": "ok",
         "running": digest_status["running"],
-        "last_run": digest_status["last_run"],
-        "last_result": digest_status["last_result"]
+        "last_run": digest_status["time"],
+        "last_result": digest_status["result"],
+        "details": digest_status["details"]
     }), 200
 
 
@@ -96,8 +122,9 @@ def run_digest_background():
         from main import run_digest
         result = run_digest()
 
-        digest_status["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        digest_status["last_result"] = result
+        digest_status["time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        digest_status["result"] = "success"
+        digest_status["details"] = str(result) if result else "Digest completed"
 
         print(f"[Server] Background digest completed: {result}", flush=True)
 
@@ -105,8 +132,9 @@ def run_digest_background():
         error_msg = f"{type(e).__name__}: {str(e)}"
         print(f"[Server] Background digest FAILED: {error_msg}", flush=True)
 
-        digest_status["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        digest_status["last_result"] = {"success": False, "error": error_msg}
+        digest_status["time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        digest_status["result"] = "error"
+        digest_status["details"] = error_msg
 
         # Try to send error to Telegram
         try:
@@ -126,9 +154,11 @@ def run_digest_background():
 @app.route("/")
 def dashboard():
     config = load_config()
+    senders = config.get("senders", [])
     return render_template("dashboard.html",
-        senders=config.get("senders", []),
-        status=digest_status,
+        senders=senders,
+        senders_count=len(senders),
+        hours_back=config.get("check_hours_back", 24),
         last_run_status=digest_status,
         config=config
     )
