@@ -124,8 +124,12 @@ def run_digest(hours_back=24):
     # Step 3: Fetch emails
     from gmail_reader import fetch_all_newsletters
 
-    print(f"[Digest] Fetching newsletters from Gmail...", flush=True)
-    fetched = fetch_all_newsletters(config, hours_back=hours)
+    gmail_address = os.getenv("GMAIL_ADDRESS")
+    gmail_app_password = os.getenv("GMAIL_APP_PASSWORD")
+    senders = config.get("senders", [])
+
+    print(f"[Digest] Fetching newsletters from Gmail ({len(senders)} senders)...", flush=True)
+    fetched = fetch_all_newsletters(gmail_address, gmail_app_password, senders, hours_back=hours)
 
     if not fetched:
         print("[Digest] No newsletters found", flush=True)
