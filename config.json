@@ -3,61 +3,46 @@
     "check_hours_back": 24,
     "senders": [
         {
-            "email": "media@totalenergies.com",
+            "email": "presse.pr@mail.totalenergies.com",
             "name": "TotalEnergies Media Relations",
             "group": "TotalEnergies",
             "custom_instructions": "Focus on energy market moves, project announcements, and sustainability commitments. Highlight any Africa/Namibia operations."
         },
         {
-            "email": "investors@totalenergies.com",
+            "email": "ir@mail.totalenergies.com",
             "name": "TotalEnergies Investor Relations",
             "group": "TotalEnergies",
             "custom_instructions": "Focus on financial performance, capital allocation, and strategic direction. Connect to energy sector trends."
         },
         {
-            "email": "news@themerchantsnews.com",
+            "email": "themerchantsnews@substack.com",
             "name": "The Merchant's News",
             "custom_instructions": "Business and trade news. Highlight Namibian/Southern African trade implications."
         },
         {
-            "email": "tc@mzansi.techcabal.com",
+            "email": "newsletter@techcabal.com",
             "name": "TC Mzansi",
             "custom_instructions": "African tech ecosystem news. This is already Africa-focused, so highlight Namibia-specific opportunities and relevance."
         },
         {
-            "email": "newsletter@convergenceai.co",
+            "email": "info@convergenceai.io",
             "name": "ConvergenceAI",
             "custom_instructions": "AI industry developments. Connect to practical applications for African/Namibian professionals and businesses."
         },
         {
-            "email": "nate@aiautomationsociety.com",
-            "name": "Nate Herk (AI Automation Society)",
-            "custom_instructions": "AI automation tools and strategies. Focus on practical takeaways for small teams and entrepreneurs."
-        },
-        {
-            "email": "newsletter@techsafari.co",
+            "email": "techsafari@mail.beehiiv.com",
             "name": "Tech Safari",
             "custom_instructions": "African tech news and startups. Already Africa-focused, highlight Southern Africa and Namibian relevance."
         },
         {
-            "email": "techwithtime@gmail.com",
+            "email": "tim@techwithtim.net",
             "name": "Tech With Tim",
             "custom_instructions": "Programming tutorials and tech education. Highlight tools and skills relevant to the African developer community."
         },
         {
-            "email": "sonia@globalsolarpowercouncil.org",
-            "name": "Sonia Dunlop (Global Solar Council)",
-            "custom_instructions": "Solar energy policy and market updates. Namibia has massive solar potential - always connect to local energy landscape."
-        },
-        {
-            "email": "jason@longform.asmartbear.com",
+            "email": "jason@asmartbear.com",
             "name": "Jason Cohen (A Smart Bear)",
             "custom_instructions": "Startup strategy and business insights. Connect to entrepreneurship in emerging markets."
-        },
-        {
-            "email": "hello@langflow.org",
-            "name": "Langflow Team",
-            "custom_instructions": "LLM tooling and AI development. Focus on practical applications and what this means for AI builders."
         }
     ]
 }
