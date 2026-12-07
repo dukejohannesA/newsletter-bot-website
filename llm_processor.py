@@ -1,12 +1,23 @@
 """
 LLM Processor - Uses Groq API to process newsletter content
 Two-step process: (1) Extract key info, (2) Generate share drafts
+
+Body cap and total cap are tuned for Groq's free-tier TPM limits.
+If a request is still too large, the bot auto-truncates and retries once.
 """
 
 import os
 import json
 import re
 from groq import Groq
+
+# Groq free tier has an ~8K tokens-per-minute limit on some models.
+# 1 token ≈ 4 chars, so we keep the combined newsletter body well under
+# that to leave room for the prompt instructions and response.
+BODY_CAP_PER_EMAIL = 4000      # chars per individual email body
+TOTAL_CONTENT_CAP  = 12000     # chars for ALL emails combined
+RETRY_CONTENT_CAP  = 6000      # if first attempt gets 413, retry with this
+
 
 def get_groq_client():
     """Initialize Groq client"""
@@ -15,27 +26,31 @@ def get_groq_client():
         raise ValueError("GROQ_API_KEY environment variable not set")
     return Groq(api_key=api_key)
 
-def process_newsletter(sender_name, emails, custom_instructions="", model=None):
-    """
-    Process newsletter emails from a sender using Groq LLM.
-    Returns dict with 'extraction' and 'drafts' (quick_share + deep_share).
-    """
-    if not model:
-        model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
-    client = get_groq_client()
-
-    # Combine email content
+def _build_content(emails, body_cap, total_cap):
+    """
+    Build combined_content and links_text from emails,
+    respecting per-email and total caps.
+    Returns (combined_content, links_text, email_count).
+    """
     combined_content = ""
     all_links = []
     email_count = len(emails)
 
-    for email in emails:
-        subject = email.get("subject", "No subject")
-        body = email.get("body", "")[:8000]  # Cap per email
-        raw_links = email.get("links", [])[:10]
+    for em in emails:
+        subject = em.get("subject", "No subject")
+        body = em.get("body", "")[:body_cap]
+        raw_links = em.get("links", [])[:10]
 
-        combined_content += f"\n--- Email: {subject} ---\n{body}\n"
+        entry = f"\n--- Email: {subject} ---\n{body}\n"
+
+        # Enforce total cap: if adding this email would exceed it, truncate
+        if len(combined_content) + len(entry) > total_cap:
+            remaining = total_cap - len(combined_content)
+            if remaining > 200:  # only add if there's meaningful space left
+                combined_content += entry[:remaining] + "\n[...truncated...]\n"
+            break
+        combined_content += entry
 
         # Links can be plain URL strings or dicts with url/text keys — normalise
         for link in raw_links:
@@ -53,12 +68,15 @@ def process_newsletter(sender_name, emails, custom_instructions="", model=None):
             seen.add(url)
             unique_links.append(link)
 
-    links_text = "\n".join([f"- {l.get('text', 'Link')}: {l.get('url', '')}" for l in unique_links[:15]])
+    links_text = "\n".join(
+        [f"- {l.get('text', 'Link')}: {l.get('url', '')}" for l in unique_links[:15]]
+    )
 
-    # ============================================================
-    # STEP 1: EXTRACTION (temp=0.3 for factual accuracy)
-    # ============================================================
-    extraction_prompt = f"""You are an analyst processing newsletters for a Namibian professional audience.
+    return combined_content, links_text, email_count
+
+
+def _make_extraction_prompt(sender_name, combined_content, links_text, email_count, custom_instructions):
+    return f"""You are an analyst processing newsletters for a Namibian professional audience.
 
 SENDER: {sender_name}
 NUMBER OF EMAILS: {email_count}
@@ -90,18 +108,36 @@ TOP LINKS:
 (List up to 4 of the most meaningful links from the newsletter. Format each as: Title - URL. Pick links that add the most value for someone wanting to go deeper.)
 """
 
-    try:
-        extraction_response = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": extraction_prompt}],
-            temperature=0.3,
-            max_tokens=3000
-        )
-        extraction = extraction_response.choices[0].message.content
-        print(f"  [LLM] Extraction complete for {sender_name}", flush=True)
-    except Exception as e:
-        print(f"  [LLM] Extraction failed for {sender_name}: {type(e).__name__}: {e}", flush=True)
-        raise
+
+def process_newsletter(sender_name, emails, custom_instructions="", model=None):
+    """
+    Process newsletter emails from a sender using Groq LLM.
+    Returns dict with 'extraction' and 'drafts' (quick_share + deep_share).
+
+    If the first attempt hits a 413 (request too large), it auto-truncates
+    to RETRY_CONTENT_CAP and tries once more.
+    """
+    if not model:
+        model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+
+    client = get_groq_client()
+
+    # Build content with normal caps
+    combined_content, links_text, email_count = _build_content(
+        emails, BODY_CAP_PER_EMAIL, TOTAL_CONTENT_CAP
+    )
+
+    # ============================================================
+    # STEP 1: EXTRACTION (temp=0.3 for factual accuracy)
+    # ============================================================
+    extraction_prompt = _make_extraction_prompt(
+        sender_name, combined_content, links_text, email_count, custom_instructions
+    )
+
+    extraction = _call_llm_with_retry(
+        client, model, extraction_prompt, emails, sender_name,
+        custom_instructions, temperature=0.3, max_tokens=3000, step_name="Extraction"
+    )
 
     # ============================================================
     # STEP 2: GENERATE SHARE DRAFTS (temp=0.7 for natural tone)
@@ -153,6 +189,57 @@ DEEP SHARE:
         "email_count": email_count,
         "sender_name": sender_name
     }
+
+
+def _call_llm_with_retry(client, model, prompt, emails, sender_name,
+                          custom_instructions, temperature, max_tokens, step_name):
+    """
+    Call the LLM. If it returns a 413 (too large), rebuild the prompt
+    with a smaller content cap and retry once.
+    """
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_tokens=max_tokens
+        )
+        result = response.choices[0].message.content
+        print(f"  [LLM] {step_name} complete for {sender_name}", flush=True)
+        return result
+
+    except Exception as e:
+        error_str = str(e)
+
+        # Check for 413 / "too large" errors — retry with smaller content
+        if "413" in error_str or "too large" in error_str.lower() or "Request too large" in error_str:
+            print(f"  [LLM] {step_name} too large for {sender_name}, retrying with smaller payload...", flush=True)
+
+            # Rebuild with aggressive truncation
+            combined_content, links_text, email_count = _build_content(
+                emails, RETRY_CONTENT_CAP // max(len(emails), 1), RETRY_CONTENT_CAP
+            )
+            retry_prompt = _make_extraction_prompt(
+                sender_name, combined_content, links_text, email_count, custom_instructions
+            )
+
+            try:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=[{"role": "user", "content": retry_prompt}],
+                    temperature=temperature,
+                    max_tokens=max_tokens
+                )
+                result = response.choices[0].message.content
+                print(f"  [LLM] {step_name} complete for {sender_name} (after truncation)", flush=True)
+                return result
+            except Exception as retry_e:
+                print(f"  [LLM] {step_name} retry also failed for {sender_name}: {retry_e}", flush=True)
+                raise retry_e
+
+        # Not a size error — raise as-is
+        print(f"  [LLM] {step_name} failed for {sender_name}: {type(e).__name__}: {e}", flush=True)
+        raise
 
 
 def split_drafts(text):
