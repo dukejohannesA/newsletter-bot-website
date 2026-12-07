@@ -1,213 +1,217 @@
 """
-Newsletter Bot — Web dashboard and API server.
-
-Dashboard:  manage senders, edit LLM prompts, trigger runs, adjust settings.
-API:        POST /api/run  — trigger from cron-job.org for daily automation.
-
-Deploy to Render or Railway, then use cron-job.org to POST /api/run daily.
+Flask Web Dashboard and API for Newsletter Digest Bot
+Provides web UI for managing senders and settings,
+plus API endpoints for cron-job.org triggering.
 """
 
 import os
 import json
 import threading
+import time
 from datetime import datetime
-from pathlib import Path
-
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
+from flask import Flask, render_template, request, redirect, url_for, jsonify
 from dotenv import load_dotenv
 
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = os.getenv("FLASK_SECRET", "newsletter-bot-secret-change-me")
 
-CONFIG_PATH = Path(__file__).parent / "config.json"
+# Track background digest runs
+digest_status = {
+    "running": False,
+    "last_run": None,
+    "last_result": None
+}
 
-# Track last run
-last_run_status = {"time": None, "result": None, "running": False, "details": None}
+CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.json")
 
 
 def load_config():
-    with open(CONFIG_PATH) as f:
-        return json.load(f)
-
+    try:
+        with open(CONFIG_PATH, "r") as f:
+            return json.load(f)
+    except:
+        return {"senders": [], "drafts_count": 2, "check_hours_back": 24}
 
 def save_config(config):
     with open(CONFIG_PATH, "w") as f:
-        json.dump(config, f, indent=2)
+        json.dump(config, f, indent=4)
 
 
-def run_digest_background(hours_back=24):
+# ============================================================
+# API ENDPOINTS (for cron-job.org and external triggers)
+# ============================================================
+
+@app.route("/cron", methods=["GET"])
+def cron_trigger():
+    """
+    Lightweight endpoint for cron-job.org.
+    Returns a tiny response (under 1KB) to avoid 'output too large' errors.
+    Accepts GET since cron-job.org free tier uses GET by default.
+    """
+    if digest_status["running"]:
+        return "RUNNING", 200
+
+    # Start digest in background
+    digest_status["running"] = True
+    thread = threading.Thread(target=run_digest_background, daemon=True)
+    thread.start()
+
+    # Return minimal response — this is what cron-job.org sees
+    return "OK", 200
+
+
+@app.route("/api/run", methods=["POST", "GET"])
+def api_run():
+    """
+    Trigger a digest run. Accepts both POST and GET.
+    Returns 202 immediately and runs the digest in the background.
+    """
+    if digest_status["running"]:
+        return jsonify({"status": "already_running"}), 200
+
+    digest_status["running"] = True
+    thread = threading.Thread(target=run_digest_background, daemon=True)
+    thread.start()
+
+    return jsonify({"status": "started"}), 202
+
+
+@app.route("/api/status", methods=["GET"])
+def api_status():
+    """Health check endpoint. Also useful as a wake-up ping."""
+    return jsonify({
+        "status": "ok",
+        "running": digest_status["running"],
+        "last_run": digest_status["last_run"],
+        "last_result": digest_status["last_result"]
+    }), 200
+
+
+def run_digest_background():
     """Run the digest in a background thread."""
-    global last_run_status
-    last_run_status["running"] = True
-    last_run_status["time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    last_run_status["details"] = None
-
     try:
+        print(f"\n[Server] Background digest started at {datetime.now()}", flush=True)
+
         from main import run_digest
-        run_digest(hours_back=hours_back)
-        last_run_status["result"] = "success"
-        last_run_status["details"] = f"Processed newsletters from the last {hours_back} hours"
+        result = run_digest()
+
+        digest_status["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        digest_status["last_result"] = result
+
+        print(f"[Server] Background digest completed: {result}", flush=True)
+
     except Exception as e:
-        last_run_status["result"] = "error"
-        last_run_status["details"] = str(e)
+        error_msg = f"{type(e).__name__}: {str(e)}"
+        print(f"[Server] Background digest FAILED: {error_msg}", flush=True)
+
+        digest_status["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        digest_status["last_result"] = {"success": False, "error": error_msg}
+
+        # Try to send error to Telegram
+        try:
+            from telegram_sender import send_telegram_message
+            send_telegram_message(f"⚠️ Digest failed: {error_msg}", parse_mode=None)
+        except:
+            pass
+
     finally:
-        last_run_status["running"] = False
+        digest_status["running"] = False
 
 
-# ── Dashboard ────────────────────────────────────────────────
+# ============================================================
+# WEB DASHBOARD
+# ============================================================
 
 @app.route("/")
 def dashboard():
     config = load_config()
-    return render_template(
-        "dashboard.html",
-        senders_count=len(config["senders"]),
-        hours_back=config.get("check_hours_back", 24),
-        last_run_status=last_run_status,
+    return render_template("dashboard.html",
+        senders=config.get("senders", []),
+        status=digest_status,
+        config=config
     )
-
-
-@app.route("/run", methods=["POST"])
-def run_now():
-    if last_run_status["running"]:
-        flash("A digest is already running — please wait.", "error")
-        return redirect(url_for("dashboard"))
-
-    hours = int(request.form.get("hours", 24))
-    thread = threading.Thread(target=run_digest_background, args=(hours,), daemon=True)
-    thread.start()
-    flash(f"Digest started — processing last {hours} hours of newsletters.", "success")
-    return redirect(url_for("dashboard"))
-
-
-# ── Senders management ───────────────────────────────────────
 
 @app.route("/senders")
 def senders_list():
     config = load_config()
-    return render_template("senders.html", senders=config["senders"])
-
+    return render_template("senders.html", senders=config.get("senders", []))
 
 @app.route("/senders/add", methods=["GET", "POST"])
-def sender_add():
+def add_sender():
     if request.method == "POST":
         config = load_config()
         new_sender = {
-            "email": request.form["email"].strip(),
-            "name": request.form["name"].strip(),
-            "instructions": request.form.get("instructions", "").strip(),
+            "email": request.form.get("email", "").strip(),
+            "name": request.form.get("name", "").strip(),
+            "custom_instructions": request.form.get("custom_instructions", "").strip()
         }
+        group = request.form.get("group", "").strip()
+        if group:
+            new_sender["group"] = group
 
-        # Check for duplicates
-        existing_emails = [s["email"] for s in config["senders"]]
-        if new_sender["email"] in existing_emails:
-            flash(f"Sender '{new_sender['email']}' already exists.", "error")
-            return render_template("sender_form.html", sender=new_sender)
-
-        config["senders"].append(new_sender)
-        save_config(config)
-        flash(f"Added '{new_sender['name']}'.", "success")
+        if new_sender["email"] and new_sender["name"]:
+            config["senders"].append(new_sender)
+            save_config(config)
         return redirect(url_for("senders_list"))
 
-    return render_template("sender_form.html", sender=None)
-
+    return render_template("sender_form.html", sender=None, index=None)
 
 @app.route("/senders/edit/<int:index>", methods=["GET", "POST"])
-def sender_edit(index):
+def edit_sender(index):
     config = load_config()
-    if index >= len(config["senders"]):
-        flash("Sender not found.", "error")
+    senders = config.get("senders", [])
+
+    if index < 0 or index >= len(senders):
         return redirect(url_for("senders_list"))
 
     if request.method == "POST":
-        config["senders"][index] = {
-            "email": request.form["email"].strip(),
-            "name": request.form["name"].strip(),
-            "instructions": request.form.get("instructions", "").strip(),
+        senders[index] = {
+            "email": request.form.get("email", "").strip(),
+            "name": request.form.get("name", "").strip(),
+            "custom_instructions": request.form.get("custom_instructions", "").strip()
         }
+        group = request.form.get("group", "").strip()
+        if group:
+            senders[index]["group"] = group
+
         save_config(config)
-        flash(f"Updated '{config['senders'][index]['name']}'.", "success")
         return redirect(url_for("senders_list"))
 
-    return render_template("sender_form.html", sender=config["senders"][index])
-
+    return render_template("sender_form.html", sender=senders[index], index=index)
 
 @app.route("/senders/delete/<int:index>", methods=["POST"])
-def sender_delete(index):
+def delete_sender(index):
     config = load_config()
-    if index < len(config["senders"]):
-        removed = config["senders"].pop(index)
+    senders = config.get("senders", [])
+
+    if 0 <= index < len(senders):
+        senders.pop(index)
         save_config(config)
-        flash(f"Removed '{removed['name']}'.", "success")
+
     return redirect(url_for("senders_list"))
 
-
-# ── Settings ─────────────────────────────────────────────────
-
-@app.route("/settings")
-def settings_page():
+@app.route("/settings", methods=["GET", "POST"])
+def settings():
     config = load_config()
-    env_status = {
-        "GMAIL_ADDRESS": bool(os.getenv("GMAIL_ADDRESS")),
-        "GMAIL_APP_PASSWORD": bool(os.getenv("GMAIL_APP_PASSWORD")),
-        "GROQ_API_KEY": bool(os.getenv("GROQ_API_KEY")),
-        "TELEGRAM_BOT_TOKEN": bool(os.getenv("TELEGRAM_BOT_TOKEN")),
-        "TELEGRAM_CHAT_ID": bool(os.getenv("TELEGRAM_CHAT_ID")),
-    }
-    return render_template("settings.html", config=config, env_status=env_status)
+
+    if request.method == "POST":
+        try:
+            config["check_hours_back"] = int(request.form.get("check_hours_back", 24))
+            config["drafts_count"] = int(request.form.get("drafts_count", 2))
+        except ValueError:
+            pass
+        save_config(config)
+        return redirect(url_for("settings"))
+
+    return render_template("settings.html", config=config)
 
 
-@app.route("/settings/defaults", methods=["POST"])
-def settings_defaults():
-    config = load_config()
-    config["default_instructions"] = request.form["default_instructions"].strip()
-    save_config(config)
-    flash("Default instructions updated.", "success")
-    return redirect(url_for("settings_page"))
-
-
-@app.route("/settings/digest", methods=["POST"])
-def settings_digest():
-    config = load_config()
-    config["drafts_count"] = int(request.form.get("drafts_count", 3))
-    config["check_hours_back"] = int(request.form.get("check_hours_back", 24))
-    save_config(config)
-    flash("Digest settings updated.", "success")
-    return redirect(url_for("settings_page"))
-
-
-# ── API endpoints (for cron-job.org) ─────────────────────────
-
-@app.route("/api/run", methods=["POST"])
-def api_run():
-    """Trigger a digest run via API — use this with cron-job.org."""
-    if last_run_status["running"]:
-        return jsonify({"error": "Already running"}), 409
-
-    config = load_config()
-    hours = config.get("check_hours_back", 24)
-    thread = threading.Thread(target=run_digest_background, args=(hours,), daemon=True)
-    thread.start()
-    return jsonify({"message": "Digest started", "hours": hours}), 202
-
-
-@app.route("/api/status")
-def api_status():
-    """Health check endpoint."""
-    config = load_config()
-    return jsonify({
-        "status": "running" if last_run_status["running"] else "idle",
-        "senders": len(config["senders"]),
-        "last_run": last_run_status["time"],
-        "last_result": last_run_status["result"],
-    })
-
-
-# ── Run ──────────────────────────────────────────────────────
+# ============================================================
+# ENTRY POINT
+# ============================================================
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", 8080))
-    print(f"\n📰 Newsletter Bot running on http://localhost:{port}\n")
-    app.run(host="0.0.0.0", port=port, debug=True)
+    port = int(os.getenv("PORT", 5000))
+    debug = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+    app.run(host="0.0.0.0", port=port, debug=debug)
